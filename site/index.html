@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<script>window.__STANDALONE_SITE__ = true; window.__BUILD__ = '20261218T1844';</script>
+<script>window.__STANDALONE_SITE__ = true; window.__BUILD__ = '20261218T2100';</script>
 <style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#1f3a53;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>
 </head>
 <body>
@@ -991,9 +991,9 @@ p { margin: 0 0 8px; }
     let headEnd = lines.findIndex(l => SEC_HEAD(l) || /^\d{1,2}[:.]\d{2}\b/.test(l)); if (headEnd < 0) headEnd = lines.length;
     for (let i = 0; i < lines.length && !date; i++) {
       const m = /(^|[^\d/:])(1[0-2]|0?[1-9])\/(3[01]|[12]\d|0?[1-9])(?:\/(\d{4}|\d{2}))?(?![\d/])/.exec(lines[i]);
-      if (m) { const y = m[4] ? (m[4].length === 2 ? 2000 + +m[4] : +m[4]) : nearestYear(+m[2], +m[3], today); date = { y, m: +m[2], d: +m[3] }; label = lines[i].replace(/\s+/g, ' ').slice(0, 60); i0 = i + 1; continue; }
+      if (m) { const y = m[4] ? (m[4].length === 2 ? 2000 + +m[4] : +m[4]) : nearestYear(+m[2], +m[3], today); date = { y, m: +m[2], d: +m[3], wroteYear: !!m[4] }; label = lines[i].replace(/\s+/g, ' ').slice(0, 60); i0 = i + 1; continue; }
       const w = i < headEnd && i < 4 ? wordDate(lines[i]) : null;   // "Sunday, November 22." (only up in the heading)
-      if (w) { date = { y: w.y || nearestYear(w.m, w.d, today), m: w.m, d: w.d }; label = lines[i].replace(/\s+/g, ' ').slice(0, 60); i0 = i + 1; }
+      if (w) { date = { y: w.y || nearestYear(w.m, w.d, today), m: w.m, d: w.d, wroteYear: !!w.y }; label = lines[i].replace(/\s+/g, ' ').slice(0, 60); i0 = i + 1; }
     }
     if (!date) return { error: 'There is no date like 11/5 in that text.' };
     const plan = dayPlan(date.y, date.m, date.d);
@@ -1051,7 +1051,7 @@ p { margin: 0 0 8px; }
       for (const L of legsFor(s)) if (!L.nopax && !rows.some(r => r.sec === s && r.t === L.t && r.to === L.to)) rows.push({ sec: s, t: L.t, to: L.to, truck: 0, cars: 0, full: false, matched: true, fill: true });
     });
     if (!rows.length) return { error: 'Found the date but no sailing lines like “7:30 97′ of truck, 3 cars”.' };
-    return { date: dateKey(date.y, date.m, date.d), label, rows };
+    return { date: dateKey(date.y, date.m, date.d), label, rows, wroteYear: !!date.wroteYear };
   }
 
   /* ----- Getting a car on: how much of the car deck is already spoken for -----
@@ -1121,9 +1121,26 @@ p { margin: 0 0 8px; }
      names, the date it states, how well the post's boat times fit that day's timetable, whether that day already
      has a different post, and when the post is being read (the newest post is usually for tomorrow in the evening,
      today in the morning). Returns parseTraffic's result for the best day, plus fix: { stated, why, sure } when the
-     best day isn't the date the heading states. ctx: { evening, known: { 'YYYY-MM-DD': signature } }. */
+     best day isn't the date the heading states. ctx: { evening, known: { 'YYYY-MM-DD': signature }, strict }.
+     Only days the heading could have meant are weighed (couldMean): the daily check's Facebook search also turns up
+     old posts, and until Dec 18, 2026 one could land on an upcoming day ("11/10/26 Ferry Reservations" shown for
+     Saturday 12/19). strict (the daily check) also turns away a post for more than three days out, or one whose
+     heading's weekday doesn't fit the day (see finish), and files last year's posts under last year. */
   const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const rowsSig = rows => rows.map(r => r.sec + r.t + ':' + r.cars + '/' + r.truck).sort().join(',');
+  // Could a heading that states the date `from` (null when it's garbled: then `head` is its text) mean the day `key`?
+  // A day either side of the date (posters copy yesterday's date), and in January the same day with last year's year
+  // ("1/3/26" for 1/3/2027). A garbled date ("11/22026") can mean a day of that month whose number is in its digits.
+  function couldMean(from, head, key) {
+    const [y, m, d] = String(key).split('-').map(Number);
+    if (from) {
+      const [fy, fm, fd] = String(from).split('-').map(Number);
+      if (Math.abs(Date.UTC(y, m - 1, d) - Date.UTC(fy, fm - 1, fd)) <= 864e5) return true;
+      return m === 1 && fm === 1 && fd === d && fy === y - 1;
+    }
+    const loose = /(1[0-2]|0?[1-9])\s*\/\s*(\d{1,8})/.exec(String(head || ''));
+    return !!loose && +loose[1] === m && loose[2].includes(String(d));
+  }
   function readTraffic(text, today, ctx) {
     ctx = ctx || {};
     const lines = String(text || '').replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
@@ -1138,8 +1155,25 @@ p { margin: 0 0 8px; }
     const stated = plain.error ? null : plain.date;
     const loose = /(1[0-2]|0?[1-9])\s*\/\s*(\d{1,8})/.exec(head);   // "11/22026": the month, and day digits somewhere in there
     const t0 = Date.UTC(today.y, today.m - 1, today.d), score = [];
+    const sp = stated ? stated.split('-').map(Number) : null, statedIn = !!sp && Math.abs(Date.UTC(sp[0], sp[1] - 1, sp[2]) - t0) <= 3 * 864e5;
+    // The daily check (strict) takes a post only for a day at most three days out, and only where the heading's weekday
+    // agrees: exactly when the app moved the post, within a day (a slip of the poster's) when it kept the stated date.
+    const finish = res => {
+      if (!ctx.strict || res.error) return res;
+      const [y, m, d] = res.date.split('-').map(Number), off = wd < 0 ? 0 : (weekdayOf(y, m, d) - wd + 7) % 7;
+      if (Date.UTC(y, m - 1, d) - t0 > 3 * 864e5) return { error: 'That post is for ' + m + '/' + d + ', more than three days out.' };
+      if (res.fix ? off !== 0 : off > 1 && off < 6) return { error: 'Its heading says ' + WEEKDAY[wd] + ', but ' + m + '/' + d + ' is a ' + WEEKDAY[weekdayOf(y, m, d)] + '.' };
+      return res;
+    };
+    // Last year's post, for the daily check: the weekday it names fits its date only a year back ("Wednesday 10/8" read
+    // in 2026: 10/8/2025 was the Wednesday). It keeps last year's date.
+    if (ctx.strict && sp && !plain.wroteYear && wd >= 0 && weekdayOf(sp[0], sp[1], sp[2]) !== wd && weekdayOf(sp[0] - 1, sp[1], sp[2]) === wd) return finish(Object.assign({}, plain, { date: dateKey(sp[0] - 1, sp[1], sp[2]) }));
+    // Days the heading could mean. A stated date outside this week moves only for a mistyped year, and a post with no
+    // date at all is placed on a day only when pasted by hand.
+    const may = key => stated ? couldMean(stated, head, key) && (statedIn || key.slice(5) === stated.slice(5)) : loose ? couldMean(null, head, key) : !ctx.strict;
     for (let k = -3; k <= 3; k++) {
       const dt = new Date(t0 + k * 864e5), C = { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() }, key = dateKey(C.y, C.m, C.d);
+      if (!may(key)) continue;
       const r = parseTraffic(text, today, { date: C });
       if (r.error) continue;
       const legs = dayPlan(C.y, C.m, C.d).legs.filter(L => !L.nopax);
@@ -1155,28 +1189,29 @@ p { margin: 0 0 8px; }
       if (k === (ctx.evening ? 1 : 0)) sc += 1;
       score.push({ key, C, r, sc, fit, other });
     }
-    if (!score.length) return plain;
+    if (!score.length) return finish(plain);   // no day near now fits the heading: it keeps its own date (or has none)
     score.sort((a, b) => b.sc - a.sc);
     const st = stated ? score.find(x => x.key === stated) : null;
     // The heading's own date stands unless another day beats it clearly; with no readable date, the best day wins.
     let best = score[0], sure;
-    if (st && (best === st || best.sc - st.sc < 2)) return plain;
+    if (st && (best === st || best.sc - st.sc < 2)) return finish(plain);
     if (st) sure = best.sc - st.sc >= 3;
     else sure = !score[1] || best.sc - score[1].sc >= 2.5;
     const out = Object.assign({}, best.r, { date: best.key, label: (plain.label || best.r.label || '').slice(0, 60) });
     {
       const B = best.C, bname = WEEKDAY[weekdayOf(B.y, B.m, B.d)], reasons = [];
-      const sp = stated ? stated.split('-').map(Number) : null;
+      const lastYear = !!sp && sp[0] === B.y - 1 && sp[1] === B.m && sp[2] === B.d;
       if (!stated) reasons.push('the date in its heading is garbled');
+      else if (lastYear) reasons.push(sp[0] + ' was last year');
       else if (wd >= 0 && weekdayOf(sp[0], sp[1], sp[2]) !== wd) reasons.push(sp[1] + '/' + sp[2] + ' was a ' + WEEKDAY[weekdayOf(sp[0], sp[1], sp[2])] + ', not a ' + WEEKDAY[wd]);
       if (st && st.other) reasons.push(WEEKDAY[weekdayOf(sp[0], sp[1], sp[2])] + ' already had its own post');
-      if (best.fit >= 0.85 && (!st || st.fit < best.fit - 0.1)) reasons.push('its boat times match ' + bname + '’s timetable');
+      if (best.fit >= 0.85 && (!st || st.fit < best.fit - 0.1) && !lastYear) reasons.push('its boat times match ' + bname + '’s timetable');
       out.fix = { stated: out.label, why: reasons.join('; '), sure, from: stated };
     }
-    return out;
+    return finish(out);
   }
 
-  const api = { SCHED, SEASONS, HOLIDAY, CROSS, CROSS_FB, BOARD, CAR_RES, CAR_SPACES, carSpace, dayPlan, boatStatus, nextDeparture, fmt, fmtDur, layover, weekdayOf, dateKey, seasonFor, holidayName, nyParts, nyEpoch, marineWindows, parseMarine, rideTier, parseTraffic, readTraffic, rowsSig, parsePackages };
+  const api = { SCHED, SEASONS, HOLIDAY, CROSS, CROSS_FB, BOARD, CAR_RES, CAR_SPACES, carSpace, dayPlan, boatStatus, nextDeparture, fmt, fmtDur, layover, weekdayOf, dateKey, seasonFor, holidayName, nyParts, nyEpoch, marineWindows, parseMarine, rideTier, parseTraffic, readTraffic, couldMean, rowsSig, parsePackages };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FerryEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -1903,7 +1938,15 @@ p { margin: 0 0 8px; }
     for (const e of evs) { try {
       const p = e.p, at = p.at || e.ts;
       if (e.k === 't') { if (!(p.tid in tripAt) || at >= tripAt[p.tid]) { tripAt[p.tid] = at; trips[p.tid] = p.del ? null : p; } }
-      else if (e.k === 'x') { if (!traffic[p.date] || at >= traffic[p.date].at) traffic[p.date] = Object.assign({}, p, { at }); if (p.src !== 'pasted') lastX = Math.max(lastX, at); if (p.url) fbUrl = p.url; }
+      else if (e.k === 'x') {
+        if (p.src !== 'pasted') lastX = Math.max(lastX, at);
+        if (p.url) fbUrl = p.url;
+        // Until Dec 18, 2026 the daily check could move an old post its search turned up onto another day ("11/10/26
+        // Ferry Reservations" shown for Saturday 12/19). A move the heading can't explain doesn't count, so that day
+        // shows nothing until its own post is read, and the next check looks for it.
+        if (p.fix && p.src !== 'pasted' && !E.couldMean(p.fix.from, p.fix.stated || p.label, p.date)) continue;
+        if (!traffic[p.date] || at >= traffic[p.date].at) traffic[p.date] = Object.assign({}, p, { at });
+      }
       else if (e.k === 'b') { if (!vessel || at >= vessel.at) vessel = Object.assign({}, p, { at }); }
       else if (e.k === 'p') { if (!problem || at >= problem.at) problem = Object.assign({}, p, { at }); }
       else if (e.k === 'r') { racc[p.acct] = Number.isInteger(p.set) ? p.set : (racc[p.acct] || 0) + p.d; }
@@ -2170,13 +2213,14 @@ p { margin: 0 0 8px; }
   }
   // Which day a post is really for (posters sometimes slip on the date): the engine weighs the heading against the boat
   // times, what each day already has, and whether it's evening (when the newest post is usually tomorrow's).
-  function readPost(text) {
+  // strict: for the daily check, which hands over whatever posts its search finds, old ones included (see readTraffic).
+  function readPost(text, strict) {
     const known = {};
     for (const k in D.traffic) if (D.traffic[k] && Array.isArray(D.traffic[k].rows)) known[k] = E.rowsSig(D.traffic[k].rows);
-    return E.readTraffic(text, { y: NOW.y, m: NOW.m, d: NOW.d }, { evening: NOW.min >= 12 * 60, known });
+    return E.readTraffic(text, { y: NOW.y, m: NOW.m, d: NOW.d }, { evening: NOW.min >= 12 * 60, known, strict: !!strict });
   }
-  async function importTraffic(text, src, url) {
-    const r = readPost(text);
+  async function importTraffic(text, src, url, strict) {
+    const r = readPost(text, strict);
     if (r.error) return { ok: false, error: r.error };
     const tk = todayKey(), tm = tomorrowKey();
     const which = r.date === tk ? 'today' : r.date === tm ? 'tomorrow' : r.date < tk ? 'past' : 'later';
@@ -2442,8 +2486,9 @@ p { margin: 0 0 8px; }
         const g = /^https:\/\/(www\.)?facebook\.com\/groups\/[^/?#]+/.exec(D.fbUrl || '');
         return done({ version: APP_VERSION, linked: FAM.linked, nowET: E.fmt(NOW.min), run: morning ? 'morning' : 'evening', todo, wantDate: want, wantMD: wp.m + '/' + wp.d, wantDay: DAYS[E.weekdayOf(wp.y, wp.m, wp.d)], haveToday: !!D.traffic[tk], sharing: { messages: Object.keys(SYNC.ev).length, savedCopyRead: SYNC.arch.ok ? new Date(SYNC.arch.ok).toISOString() : null, savedCopyMessages: SYNC.arch.n, readable: SYNC.arch.mine, trouble: (t => t ? (t.loading ? 'loading' : t.fix || t.text) : null)(phoneTrouble()) }, haveTomorrow: !!D.traffic[tm], lastTrafficCheck: D.lastX ? new Date(D.lastX).toISOString() : null, boat: v ? v.boat : null, boatCheckedHoursAgo: boatAge == null ? null : Math.round(boatAge), fbGroup: store.get('fbGroup', null) || (g ? g[0] : null), pkgGroup: PKG_GROUP, packages: D.pkg ? { list: D.pkg.date, forUs: D.pkg.hits.map(h => PKG_NAME[h.who] + (h.count ? ' (' + h.count + ')' : '')), checkedHoursAgo: Math.round(pkgAge) } : null, waiting: SYNC.outbox.length });
       },
-      // posts: the text of the newest one or two Traffic posts on the group page, newest first. Imports any for
-      // today or later; if the one wanted now isn't among them, records that so the phones can say why.
+      // posts: the text of the Traffic posts the check's Facebook search found, the wanted day's first. Imports any for
+      // today to three days out (old posts the search turns up are left alone; see readTraffic); if the one wanted now
+      // isn't among them, records that so the phones can say why.
       async importPosts(posts, url) {
         await FAM.ready; if (!FAM.linked) return done({ ok: false, error: 'not linked' });
         NOW = nowNY();
@@ -2451,9 +2496,9 @@ p { margin: 0 0 8px; }
         const list = (Array.isArray(posts) ? posts : [posts]).filter(x => typeof x === 'string' && x.trim()).slice(0, 6);
         const got = [];
         for (const text of list) {
-          const r = readPost(text);
+          const r = readPost(text, true);
           if (r.error || r.date < tk || got.some(x => x.date === r.date)) continue;
-          await importTraffic(text, 'facebook', url);
+          await importTraffic(text, 'facebook', url, true);
           got.push({ date: r.date, label: r.label, sailings: r.rows.length, named: r.rows.filter(x => !x.fill).length, unmatched: r.rows.filter(x => !x.matched).length, typo: r.fix ? r.fix.why : undefined });
         }
         const haveWanted = !!D.traffic[want];
