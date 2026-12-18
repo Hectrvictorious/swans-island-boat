@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<script>window.__STANDALONE_SITE__ = true; window.__BUILD__ = '20261122T0213';</script>
+<script>window.__STANDALONE_SITE__ = true; window.__BUILD__ = '20261218T1844';</script>
 <style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#1f3a53;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>
 </head>
 <body>
@@ -1832,7 +1832,8 @@ p { margin: 0 0 8px; }
   const FAM = { linked: false, loading: true, raw: null, key: null, fp: null, notify: {}, ready: Promise.resolve() };
   const unlinkedNow = () => !FAM.linked && !FAM.loading;   // known not to be linked (not just still reading the key)
   const SYNC = { ev: store.get('sync.ev', {}), outbox: store.get('sync.out', []), bad: {}, lastOk: store.get('sync.ok', 0), lastSent: store.get('sync.sent', 0), backoff: 0, flushing: false, polling: false,
-    arch: store.get('sync.arch', null) || {}, resent: store.get('sync.resent', null) || {}, archBusy: false, relayFail: 0 };
+    arch: store.get('sync.arch', null) || {}, resent: store.get('sync.resent', null) || {}, archBusy: false, relayFail: 0,
+    seen: new Map() };   // ids of this family's messages already on the relay or in the saved copy -> when the relay got them
   let D = { trips: {}, traffic: {}, vessel: null, problem: null, lastX: 0, fbUrl: null, rides: {}, pkg: null, pkgAck: {}, pkgOn: {} };
   // A slip anywhere on the page must never stop the sharing from loading. The last one shows on Info, for Claude.
   const DIAG = { err: null };
@@ -1847,6 +1848,7 @@ p { margin: 0 0 8px; }
   }
   async function unseal(env) { const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(env.iv), additionalData: aadOf(env) }, FAM.key, b64d(env.ct)); return JSON.parse(dec.decode(pt)); }
   function saveSync() { store.set('sync.ev', SYNC.ev); store.set('sync.out', SYNC.outbox); store.set('sync.ok', SYNC.lastOk); store.set('sync.sent', SYNC.lastSent); }
+  function markSeen(e, sec) { if (e && e.fp === FAM.fp && typeof e.id === 'string' && !SYNC.seen.get(e.id)) SYNC.seen.set(e.id, (Number(sec) || 0) * 1000); }
 
   async function setFamily(raw) {
     const bytes = b64d(raw); if (bytes.length !== 32) throw new Error('bad key');
@@ -1937,7 +1939,17 @@ p { margin: 0 0 8px; }
     prune(); saveSync(); safe(derive); safe(renderAll);
     return flush();
   }
+  // A waiting message that's already on the relay or in the saved copy got there another way (the daily check sends
+  // the computer's from an ntfy.sh page, see relayOut below), so it stops waiting here.
+  function dropDelivered() {
+    if (SYNC.flushing || !SYNC.seen.size || !SYNC.outbox.some(o => o.env && SYNC.seen.has(o.env.id))) return;
+    let at = 0;
+    SYNC.outbox = SYNC.outbox.filter(o => { if (!o.env || !SYNC.seen.has(o.env.id)) return true; at = Math.max(at, SYNC.seen.get(o.env.id) || 0); return false; });
+    if (at > SYNC.lastSent) SYNC.lastSent = at;
+    saveSync();
+  }
   async function flush() {
+    dropDelivered();
     if (SYNC.flushing || !SYNC.outbox.length || Date.now() < SYNC.backoff || !FAM.linked) { renderSyncBits(); return; }
     SYNC.flushing = true; renderSyncBits();
     try {
@@ -1961,7 +1973,7 @@ p { margin: 0 0 8px; }
       const r = await fetchT(NTFY + SYNC_TOPIC + '/json?poll=1&since=12h', { cache: 'no-store' }, 15000);
       if (r.ok) {
         const envs = [];
-        (await r.text()).split('\n').forEach(line => { if (!line.trim()) return; try { const m = JSON.parse(line); if (m.event === 'message' && m.message) envs.push(JSON.parse(m.message)); } catch (e) { /* not ours */ } });
+        (await r.text()).split('\n').forEach(line => { if (!line.trim()) return; try { const m = JSON.parse(line); if (m.event === 'message' && m.message) { const env = JSON.parse(m.message); envs.push(env); markSeen(env, m.time); } } catch (e) { /* not ours */ } });
         await ingest(envs); SYNC.lastOk = Date.now(); SYNC.relayFail = 0; saveSync();
       } else SYNC.relayFail = Date.now();
     } catch (e) { SYNC.relayFail = Date.now(); /* offline */ }
@@ -1987,6 +1999,7 @@ p { margin: 0 0 8px; }
     } catch (e) { a.fail = Date.now(); a.err = e && e.name === 'AbortError' ? 'it timed out' : 'no connection'; }
     if (evs) {
       Object.assign(a, { ok: Date.now(), n: evs.length, mine: evs.filter(e => e && e.fp === FAM.fp).length, err: '' });
+      evs.forEach(e => markSeen(e, e && e.rt));
       try { await ingest(evs); } catch (e) {}
       try { await keepAlive(evs); } catch (e) {}
     }
@@ -2475,6 +2488,19 @@ p { margin: 0 0 8px; }
         return done({ ok: true, waiting: SYNC.outbox.length });
       },
       async boatReport(reports) { await FAM.ready; const r = await boatReport(reports); return done(Object.assign(r, { waiting: SYNC.outbox.length })); },
+      // Since Dec 16, 2026 ntfy.sh turns away messages sent from web pages on other sites, so this page can't send
+      // what's waiting by itself. This moves the tab to an ntfy.sh page with the waiting messages after the # (which
+      // never reaches a server), and the daily check's relay script posts them from there. The next run sees them on
+      // the relay and stops holding them. relaying: how many are going (0: nothing to send, the tab stays here).
+      async relayOut() {
+        await FAM.ready; if (!FAM.linked) return done({ ok: false, error: 'not linked', relaying: 0 });
+        await poll(); dropDelivered();
+        const items = SYNC.outbox.filter(o => o.env && !SYNC.seen.has(o.env.id)).map(o => o.env).slice(-40);
+        if (!items.length) return done({ ok: true, relaying: 0, waiting: SYNC.outbox.length });
+        const to = NTFY + 'v1/health#boat-relay=' + b64e(enc.encode(JSON.stringify({ v: 1, topic: SYNC_TOPIC, items })));
+        setTimeout(() => location.assign(to), 300);
+        return done({ ok: true, relaying: items.length, waiting: SYNC.outbox.length });
+      },
       async setVessel(boat, src) { await FAM.ready; if (!VESSELS[boat]) return done({ ok: false, error: 'unknown boat' }); await publish('b', { boat, src: String(src || me() || 'auto').slice(0, 20), at: Date.now() }); return done({ ok: true, boat, waiting: SYNC.outbox.length }); },
       setFacebookGroup(url) { if (!/^https:\/\/(www\.)?facebook\.com\/groups\/[^/?#]+/.test(url || '')) return done({ ok: false }); const u = /^https:\/\/(www\.)?facebook\.com\/groups\/[^/?#]+/.exec(url)[0]; store.set('fbGroup', u); return done({ ok: true, url: u }); }
     };
